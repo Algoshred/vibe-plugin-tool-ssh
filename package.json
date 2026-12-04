@@ -46,7 +46,7 @@
     "@types/ssh2": "^1.15.6",
     "commander": "^15.0.0",
     "elysia": "^1.4.26",
-    "eslint": "^9.39.5",
+    "eslint": "^10.16.0",
     "knip": "^6.44.1",
     "rimraf": "^6.1.4",
     "typescript": "6.0.3"
