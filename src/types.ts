@@ -85,6 +85,8 @@ export interface SSHConnection {
   username: string;
   privateKeyPath?: string;
   password?: string;
+  /** Optional pinned server host key SHA-256 fingerprint (e.g. `SHA256:...`). */
+  hostKeyFingerprint?: string;
   createdAt?: string;
 }
 
@@ -186,6 +188,7 @@ export interface CreateConnectionBody {
   username: string;
   privateKeyPath?: string;
   password?: string;
+  hostKeyFingerprint?: string;
 }
 
 export interface ExecuteCommandBody {
