@@ -8,7 +8,7 @@
 
 import { Elysia } from "elysia";
 import { Client } from "ssh2";
-import { expandPath } from "../utils/expand-path";
+import { buildVerifiedConnectConfig } from "../utils/ssh-connect.js";
 import type {
   HostServices,
   SSHConnection,
@@ -60,6 +60,7 @@ function sanitise(conn: SSHConnection): Omit<
     port: conn.port,
     username: conn.username,
     createdAt: conn.createdAt,
+    hostKeyFingerprint: conn.hostKeyFingerprint,
     privateKeyPath: conn.privateKeyPath ? "***" : undefined,
   };
 }
@@ -68,29 +69,7 @@ function sanitise(conn: SSHConnection): Omit<
 // Build an ssh2 connect config from a stored connection
 // ---------------------------------------------------------------------------
 
-async function buildConnectConfig(conn: SSHConnection) {
-  const cfg: {
-    host: string;
-    port: number;
-    username: string;
-    readyTimeout?: number;
-    privateKey?: Buffer;
-    password?: string;
-  } = {
-    host: conn.host,
-    port: conn.port,
-    username: conn.username,
-  };
-
-  if (conn.privateKeyPath) {
-    const file = Bun.file(expandPath(conn.privateKeyPath));
-    cfg.privateKey = Buffer.from(await file.arrayBuffer());
-  } else if (conn.password) {
-    cfg.password = conn.password;
-  }
-
-  return cfg;
-}
+const buildConnectConfig = buildVerifiedConnectConfig;
 
 // ---------------------------------------------------------------------------
 // Route factory
@@ -121,6 +100,7 @@ export function createSSHRoutes(hostServices: HostServices) {
           username,
           privateKeyPath,
           password,
+          hostKeyFingerprint,
         } = body as CreateConnectionBody;
 
         try {
@@ -134,6 +114,7 @@ export function createSSHRoutes(hostServices: HostServices) {
             username,
             privateKeyPath,
             password,
+            hostKeyFingerprint,
             createdAt: new Date().toISOString(),
           };
 

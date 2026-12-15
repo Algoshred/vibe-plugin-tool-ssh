@@ -14,6 +14,7 @@ import { Client } from "ssh2";
 import { homedir, tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { expandPath } from "../utils/expand-path";
+import { buildVerifiedConnectConfig } from "../utils/ssh-connect.js";
 import type {
   HostServices,
   SSHConnection,
@@ -54,28 +55,7 @@ async function getConnectionById(
   return all.find((c) => c.id === id);
 }
 
-async function buildConnectConfig(conn: SSHConnection) {
-  const cfg: {
-    host: string;
-    port: number;
-    username: string;
-    privateKey?: Buffer;
-    password?: string;
-  } = {
-    host: conn.host,
-    port: conn.port,
-    username: conn.username,
-  };
-
-  if (conn.privateKeyPath) {
-    const file = Bun.file(expandPath(conn.privateKeyPath));
-    cfg.privateKey = Buffer.from(await file.arrayBuffer());
-  } else if (conn.password) {
-    cfg.password = conn.password;
-  }
-
-  return cfg;
-}
+const buildConnectConfig = buildVerifiedConnectConfig;
 
 function sshExec(
   client: Client,
@@ -273,10 +253,10 @@ async function runInstallation(
             return fail(3, "Failed to pack agent for transfer");
           }
 
-          // SCP to remote
+          // SCP to remote (enforce strict known_hosts policy)
           const scpArgs = [
             "-o",
-            "StrictHostKeyChecking=accept-new",
+            "StrictHostKeyChecking=yes",
             "-P",
             String(connConfig.port),
           ];

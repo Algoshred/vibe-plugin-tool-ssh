@@ -13,6 +13,7 @@ import { Client } from "ssh2";
 import { createServer } from "node:net";
 import type { Subprocess } from "bun";
 import { expandPath } from "../utils/expand-path";
+import { buildVerifiedConnectConfig } from "../utils/ssh-connect.js";
 import type {
   HostServices,
   SSHConnection,
@@ -87,28 +88,79 @@ async function persistSessions(
 // SSH helpers
 // ---------------------------------------------------------------------------
 
-async function buildConnectConfig(conn: SSHConnection) {
-  const cfg: {
-    host: string;
-    port: number;
-    username: string;
-    privateKey?: Buffer;
-    password?: string;
-  } = {
-    host: conn.host,
-    port: conn.port,
-    username: conn.username,
-  };
+const TTYD_LOOPBACK_HOST = "127.0.0.1";
+const SAFE_SHELL_RE = /^[a-zA-Z0-9._/-]+$/;
 
-  if (conn.privateKeyPath) {
-    const file = Bun.file(expandPath(conn.privateKeyPath));
-    cfg.privateKey = Buffer.from(await file.arrayBuffer());
-  } else if (conn.password) {
-    cfg.password = conn.password;
+function validateTtydCredential(credential: string): string {
+  if (/[\s\r\n\0'"`$\\;&|<>]/.test(credential)) {
+    throw new Error(
+      "ttyd credential must not contain whitespace, control, or shell characters",
+    );
+  }
+  const sep = credential.indexOf(":");
+  if (sep <= 0 || sep === credential.length - 1) {
+    throw new Error("ttyd credential must be formatted as username:password");
+  }
+  return credential;
+}
+
+/**
+ * Build the remote ttyd launch command bound strictly to loopback (`-i 127.0.0.1`).
+ * Validates the shell name to prevent command injection and optionally attaches
+ * `-c username:password` when independent ttyd Basic Auth is configured.
+ */
+export function buildRemoteTtydCommand(
+  remotePort: number,
+  shell: string,
+  credential?: string,
+): string {
+  if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
+    throw new Error(`Invalid remote ttyd port: ${remotePort}`);
+  }
+  if (!SAFE_SHELL_RE.test(shell)) {
+    throw new Error(`Invalid shell executable: ${shell}`);
+  }
+  const cred = credential ?? process.env.VIBE_TTYD_CREDENTIAL;
+  const credFlag =
+    cred && cred.length > 0 ? ` -c '${validateTtydCredential(cred)}'` : "";
+  return `nohup ttyd -i ${TTYD_LOOPBACK_HOST}${credFlag} ${TTYD_CLIENT_OPTS} --writable --port ${remotePort} '${shell}' > /dev/null 2>&1 & echo $!`;
+}
+
+/**
+ * Build OpenSSH `-L` tunnel arguments bound to local loopback and enforcing
+ * strict host key verification (`StrictHostKeyChecking=yes`).
+ */
+export function buildSshTunnelArgs(
+  connConfig: Pick<
+    SSHConnection,
+    "host" | "port" | "username" | "privateKeyPath"
+  >,
+  localPort: number,
+  remotePort: number,
+): string[] {
+  const sshArgs: string[] = [
+    "-N",
+    "-L",
+    `${TTYD_LOOPBACK_HOST}:${localPort}:${TTYD_LOOPBACK_HOST}:${remotePort}`,
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    "ServerAliveInterval=30",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-p",
+    String(connConfig.port),
+  ];
+
+  if (connConfig.privateKeyPath) {
+    sshArgs.push("-i", expandPath(connConfig.privateKeyPath));
   }
 
-  return cfg;
+  sshArgs.push(`${connConfig.username}@${connConfig.host}`);
+  return sshArgs;
 }
+
+const buildConnectConfig = buildVerifiedConnectConfig;
 
 function sshExec(
   client: Client,
@@ -388,10 +440,11 @@ export function createRemoteTerminalRoutes(hostServices: HostServices) {
                 const remotePort = await findFreeRemotePort(sshClient);
                 session.remotePort = remotePort;
 
-                // 5. Start ttyd on remote
+                // 5. Start ttyd on remote (bound strictly to loopback 127.0.0.1)
+                const remoteTtydCmd = buildRemoteTtydCommand(remotePort, shell);
                 const { stdout: pidOutput, code: startCode } = await sshExec(
                   sshClient,
-                  `nohup ttyd ${TTYD_CLIENT_OPTS} --writable --port ${remotePort} ${shell} > /dev/null 2>&1 & echo $!`,
+                  remoteTtydCmd,
                 );
 
                 if (startCode !== 0 || !pidOutput) {
@@ -424,26 +477,12 @@ export function createRemoteTerminalRoutes(hostServices: HostServices) {
                 session.localPort = localPort;
 
                 try {
-                  // Build ssh command args
-                  const sshArgs: string[] = [
-                    "-N", // No remote command
-                    "-L",
-                    `${localPort}:127.0.0.1:${remotePort}`,
-                    "-o",
-                    "StrictHostKeyChecking=accept-new",
-                    "-o",
-                    "ServerAliveInterval=30",
-                    "-o",
-                    "ExitOnForwardFailure=yes",
-                    "-p",
-                    String(connConfig.port),
-                  ];
-
-                  if (connConfig.privateKeyPath) {
-                    sshArgs.push("-i", expandPath(connConfig.privateKeyPath));
-                  }
-
-                  sshArgs.push(`${connConfig.username}@${connConfig.host}`);
+                  // Build ssh command args (loopback bind + strict host key check)
+                  const sshArgs = buildSshTunnelArgs(
+                    connConfig,
+                    localPort,
+                    remotePort,
+                  );
 
                   const sshProc = Bun.spawn(["ssh", ...sshArgs], {
                     stdout: "ignore",

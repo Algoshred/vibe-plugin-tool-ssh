@@ -10,7 +10,7 @@
 import { Elysia } from "elysia";
 import { Client } from "ssh2";
 import { createServer, type Server } from "node:net";
-import { expandPath } from "../utils/expand-path";
+import { buildVerifiedConnectConfig } from "../utils/ssh-connect.js";
 import type {
   HostServices,
   SSHConnection,
@@ -102,28 +102,7 @@ async function deletePortForwardById(
 // Build an ssh2 connect config from a stored connection
 // ---------------------------------------------------------------------------
 
-async function buildConnectConfig(conn: SSHConnection) {
-  const cfg: {
-    host: string;
-    port: number;
-    username: string;
-    privateKey?: Buffer;
-    password?: string;
-  } = {
-    host: conn.host,
-    port: conn.port,
-    username: conn.username,
-  };
-
-  if (conn.privateKeyPath) {
-    const file = Bun.file(expandPath(conn.privateKeyPath));
-    cfg.privateKey = Buffer.from(await file.arrayBuffer());
-  } else if (conn.password) {
-    cfg.password = conn.password;
-  }
-
-  return cfg;
-}
+const buildConnectConfig = buildVerifiedConnectConfig;
 
 // ---------------------------------------------------------------------------
 // Cleanup helper — exported so onServerStop can call it too
